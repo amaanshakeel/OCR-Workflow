@@ -1,0 +1,3 @@
+[server]
+# Maximum size per uploaded file, in MB.
+maxUploadSize = 1024

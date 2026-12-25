@@ -1,0 +1,149 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px system-ui, sans-serif; color: var(--text, #243245); }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
+  button { font: inherit; padding: 5px 9px; border-radius: 5px; cursor: pointer;
+           border: 1px solid #8292a6; color: inherit; background: transparent; }
+  .viewport { overflow: auto; max-height: 540px; border: 1px solid #8292a6; }
+  #sheet { position: relative; width: 100%; line-height: 0; }
+  img { display: block; width: 100%; pointer-events: none; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
+  #status { margin: 6px 0 0; }
+</style>
+</head>
+<body>
+<div class="toolbar">
+  <button id="clear">Clear rectangle</button>
+  <button id="zoom-out" aria-label="Zoom out">−</button>
+  <button id="zoom-in" aria-label="Zoom in">+</button>
+  <button id="zoom-fit">Fit width</button>
+</div>
+<div class="viewport">
+  <div id="sheet"><img id="page" alt="Drawing sheet preview" draggable="false">
+    <canvas id="regions" aria-label="Draw title block regions on the page preview"></canvas>
+  </div>
+</div>
+<p id="status" aria-live="polite">Drag around the drawing number.</p>
+<script>
+  const image = document.querySelector("#page");
+  const sheet = document.querySelector("#sheet");
+  const canvas = document.querySelector("#regions");
+  const ctx = canvas.getContext("2d");
+  const status = document.querySelector("#status");
+  let region = null;
+  let start = null;
+  let tentative = null;
+  let imageSource = "";
+  let zoom = 100;
+  let initialized = false;
+
+  function send(type, fields = {}) {
+    window.parent.postMessage({ isStreamlitMessage: true, type, ...fields }, "*");
+  }
+
+  function resize() {
+    const scale = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    canvas.width = Math.round(rect.width * scale);
+    canvas.height = Math.round(rect.height * scale);
+    draw();
+    send("streamlit:setFrameHeight", { height: document.body.scrollHeight + 4 });
+  }
+
+  function draw() {
+    const width = canvas.width;
+    const height = canvas.height;
+    ctx.clearRect(0, 0, width, height);
+    const rect = tentative || region;
+    if (!rect) return;
+    const [x0, y0, x1, y1] = rect;
+    ctx.strokeStyle = "#006dff";
+    ctx.fillStyle = "#006dff30";
+    ctx.lineWidth = Math.max(2, window.devicePixelRatio * 2);
+    ctx.fillRect(x0 * width, y0 * height, (x1 - x0) * width, (y1 - y0) * height);
+    ctx.strokeRect(x0 * width, y0 * height, (x1 - x0) * width, (y1 - y0) * height);
+  }
+
+  function displayRegion(value) {
+    region = value;
+    status.textContent = region
+      ? "Drawing-number rectangle set. Drag again to adjust it."
+      : "Drag around the drawing number.";
+    resize();
+  }
+
+  function saveRegion(value) {
+    displayRegion(value);
+    send("streamlit:setComponentValue", { value: region || [], dataType: "json" });
+  }
+
+  function point(event) {
+    const rect = canvas.getBoundingClientRect();
+    const clamp = value => Math.max(0, Math.min(1, value));
+    return [clamp((event.clientX - rect.left) / rect.width),
+            clamp((event.clientY - rect.top) / rect.height)];
+  }
+
+  function updateDrag(event) {
+    if (!start) return;
+    const [x, y] = point(event);
+    tentative = [Math.min(start[0], x), Math.min(start[1], y),
+                 Math.max(start[0], x), Math.max(start[1], y)];
+    draw();
+  }
+
+  canvas.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || start) return;
+    canvas.setPointerCapture(event.pointerId);
+    start = point(event);
+  });
+  canvas.addEventListener("pointermove", updateDrag);
+  canvas.addEventListener("pointercancel", () => { start = tentative = null; draw(); });
+  canvas.addEventListener("pointerup", event => {
+    if (!start) return;
+    updateDrag(event);
+    const [x0, y0, x1, y1] = tentative;
+    start = tentative = null;
+    if ((x1 - x0) * canvas.clientWidth < 3 || (y1 - y0) * canvas.clientHeight < 3) {
+      draw();
+      return;
+    }
+    saveRegion([x0, y0, x1, y1]);
+  });
+
+  document.getElementById("clear").onclick = () => saveRegion(null);
+
+  function setZoom(value) {
+    zoom = Math.min(500, Math.max(100, value));
+    sheet.style.width = zoom + "%";
+    resize();
+  }
+  document.getElementById("zoom-out").onclick = () => setZoom(zoom - 50);
+  document.getElementById("zoom-in").onclick = () => setZoom(zoom + 50);
+  document.getElementById("zoom-fit").onclick = () => setZoom(100);
+
+  window.addEventListener("message", event => {
+    if (event.source !== window.parent || event.data.type !== "streamlit:render") return;
+    const { args, theme } = event.data;
+    if (theme?.textColor) document.body.style.setProperty("--text", theme.textColor);
+    if (!initialized) {
+      displayRegion(args.saved?.length === 4 ? args.saved : null);
+      initialized = true;
+    }
+    if (imageSource !== args.image) {
+      imageSource = args.image;
+      image.src = "data:image/png;base64," + imageSource;
+    }
+  });
+
+  image.onload = resize;
+  window.addEventListener("resize", resize);
+  send("streamlit:componentReady", { apiVersion: 1 });
+  resize();
+</script>
+</body>
+</html>
